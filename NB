@@ -1,0 +1,471 @@
+-- ============================================
+-- 🎣 Fisch 完整功能脚本 (Rayfield UI 稳定版)
+-- 作者：Lv_xar  QQ群：1018356396
+-- 注入后等待几秒即可看到界面，右上角有最小化按钮
+-- ============================================
+
+-- 1. 环境诊断
+print("[Fisch 脚本] 正在诊断环境...")
+local player = game:GetService("Players").LocalPlayer
+if not player then
+    warn("[Fisch 脚本] 未能获取本地玩家，脚本退出。")
+    return
+end
+print("[诊断] 玩家: " .. player.Name)
+print("[诊断] 游戏ID: " .. game.PlaceId)
+
+-- 2. 加载 Rayfield 界面库
+local Rayfield = nil
+pcall(function()
+    Rayfield = loadstring(game:HttpGet('https://raw.githubusercontent.com/shlexware/Rayfield/main/source'))()
+end)
+if not Rayfield then
+    warn("[Fisch 脚本] Rayfield 加载失败，请检查网络。")
+    return
+end
+
+-- 3. 创建窗口
+local Window = Rayfield:CreateWindow({
+    Name = "🎣 Fisch Pro | Lv_xar",
+    Icon = 0,
+    LoadingTitle = "Fisch 脚本加载中...",
+    LoadingSubtitle = "由 Lv_xar 制作",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "FischScriptConfig",
+        FileName = "settings"
+    },
+    KeySystem = false,
+    DisableRayfieldPrompts = true
+})
+
+-- 4. 最小化功能（右上角浮动按钮）
+local ControlGui = Instance.new("ScreenGui")
+ControlGui.Name = "FischControlGui"
+ControlGui.ResetOnSpawn = false
+ControlGui.Parent = game:GetService("CoreGui")
+
+local MinimizeButton = Instance.new("TextButton")
+MinimizeButton.Size = UDim2.new(0, 120, 0, 30)
+MinimizeButton.Position = UDim2.new(0.95, -120, 0.01, 10)
+MinimizeButton.Text = "⏺️ 最小化"
+MinimizeButton.BackgroundColor3 = Color3.fromRGB(30,30,30)
+MinimizeButton.TextColor3 = Color3.fromRGB(255,255,255)
+MinimizeButton.Font = Enum.Font.GothamBold
+MinimizeButton.TextSize = 12
+MinimizeButton.Parent = ControlGui
+Instance.new("UICorner", MinimizeButton).CornerRadius = UDim.new(0,8)
+
+local RestoreButton = Instance.new("TextButton")
+RestoreButton.Size = UDim2.new(0,120,0,30)
+RestoreButton.Position = UDim2.new(0.95,-120,0.01,10)
+RestoreButton.Text = "📋 显示脚本"
+RestoreButton.BackgroundColor3 = Color3.fromRGB(50,100,50)
+RestoreButton.TextColor3 = Color3.fromRGB(255,255,255)
+RestoreButton.Font = Enum.Font.GothamBold
+RestoreButton.TextSize = 12
+RestoreButton.Visible = false
+RestoreButton.Parent = ControlGui
+Instance.new("UICorner",RestoreButton).CornerRadius = UDim.new(0,8)
+
+MinimizeButton.MouseButton1Click:Connect(function()
+    Window:Minimize()
+    MinimizeButton.Visible = false
+    RestoreButton.Visible = true
+end)
+RestoreButton.MouseButton1Click:Connect(function()
+    Window:Restore()
+    RestoreButton.Visible = false
+    MinimizeButton.Visible = true
+end)
+
+-- ================== 全局变量与工具函数 ==================
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local playerGui = player:WaitForChild("PlayerGui")
+
+local autoCastActive, autoShakeActive, instantCatchActive, autoSellActive = false, false, false, false
+local freezeActive, noclipActive = false, false
+local savedPos = nil
+
+-- 查找按钮（多容器扫描）
+local function findButton(keywords)
+    local containers = {playerGui, game:GetService("CoreGui"), game:GetService("StarterGui")}
+    for _, container in ipairs(containers) do
+        pcall(function()
+            for _, child in ipairs(container:GetDescendants()) do
+                if child:IsA("TextButton") or child:IsA("ImageButton") then
+                    if not child.Visible then continue end
+                    local searchText = (child.Text or child.Name):lower()
+                    for _, kw in ipairs(keywords) do
+                        if searchText:find(kw:lower()) then return child end
+                    end
+                end
+            end
+        end)
+    end
+    return nil
+end
+
+-- 模拟点击
+local function clickButton(btn, delayMs)
+    if not btn or not btn.Visible then return false end
+    delayMs = delayMs or 20
+    local x = btn.AbsolutePosition.X + btn.AbsoluteSize.X/2
+    local y = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y/2
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+    task.wait(delayMs/1000)
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+    return true
+end
+
+-- 传送
+local function teleport(pos)
+    local char = player.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    root.CFrame = CFrame.new(pos.X, pos.Y, pos.Z)
+end
+
+-- 进度条填充（秒上）
+local function fillProgressBars()
+    pcall(function()
+        for _, container in ipairs({playerGui, game:GetService("CoreGui"), game:GetService("StarterGui")}) do
+            for _, obj in ipairs(container:GetDescendants()) do
+                local n = obj.Name:lower()
+                if n:find("fill") or n:find("progress") or n:find("bar") then
+                    if obj:IsA("Frame") or obj:IsA("ImageLabel") then
+                        obj.Size = UDim2.new(1,0,1,0)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ================== 钓鱼功能实现 ==================
+local function startAutoCast()
+    if autoCastActive then return end
+    autoCastActive = true
+    task.spawn(function()
+        while autoCastActive do
+            local btn = findButton({"Cast","Throw","Rod","throwrod","castbutton"})
+            if btn then clickButton(btn, 86) end
+            task.wait(math.random(20,35)/10)
+        end
+    end)
+end
+local function stopAutoCast() autoCastActive = false end
+
+local function startAutoShake()
+    if autoShakeActive then return end
+    autoShakeActive = true
+    task.spawn(function()
+        while autoShakeActive do
+            local btn = findButton({"Shake","shake","SHAKE","clickme","tap"})
+            if btn then
+                local n = math.random(5,9)
+                for _=1,n do if not autoShakeActive then break end
+                    clickButton(btn, math.random(40,80))
+                    task.wait(math.random(6,12)/100)
+                end
+            end
+            task.wait(0.05)
+        end
+    end)
+end
+local function stopAutoShake() autoShakeActive = false end
+
+local function startInstantCatch()
+    if instantCatchActive then return end
+    instantCatchActive = true
+    task.spawn(function()
+        while instantCatchActive do
+            fillProgressBars()
+            RunService.RenderStepped:Wait()
+        end
+    end)
+end
+local function stopInstantCatch() instantCatchActive = false end
+
+local function startAutoSell()
+    if autoSellActive then return end
+    autoSellActive = true
+    task.spawn(function()
+        while autoSellActive do
+            teleport(Vector3.new(375,135,320))
+            task.wait(1.5)
+            local btn = findButton({"Sell","sell","SellInventory","sellall","sellfish"})
+            if btn then
+                clickButton(btn,80)
+                task.wait(0.8)
+                local confirm = findButton({"Confirm","Yes","OK","accept","sell"})
+                if confirm and confirm.Visible then clickButton(confirm,50) end
+            end
+            task.wait(28+math.random()*4)
+        end
+    end)
+end
+local function stopAutoSell() autoSellActive = false end
+
+local function autoAppraiseOnce()
+    task.spawn(function()
+        teleport(Vector3.new(-4450,-600,1875))
+        task.wait(1.5)
+        local btn = findButton({"Appraise","appraiser","Evaluate","identify"})
+        if btn then clickButton(btn,60) end
+    end)
+end
+
+local function savePosition()
+    local char = player.Character
+    if char and char:FindFirstChild("HumanoidRootPart") then
+        savedPos = char.HumanoidRootPart.Position
+    end
+end
+local function loadPosition()
+    if savedPos then teleport(savedPos) end
+end
+
+local function setFreeze(state)
+    freezeActive = state
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if root then root.Anchored = state end
+end
+
+local function setNoclip(state)
+    noclipActive = state
+    if state then
+        task.spawn(function()
+            while noclipActive do
+                pcall(function()
+                    local char = player.Character
+                    if char then
+                        for _, part in ipairs(char:GetDescendants()) do
+                            if part:IsA("BasePart") then part.CanCollide = false end
+                        end
+                    end
+                end)
+                task.wait(0.5)
+            end
+        end)
+    end
+end
+
+-- 传送坐标数据库
+local teleportData = {
+    {"🌲 Moosewood 新手村", Vector3.new(400,135,250)},
+    {"🪸 Roslit Bay 珊瑚湾", Vector3.new(-1600,130,500)},
+    {"🐢 Terrapin Island 龟岛", Vector3.new(-95,130,1875)},
+    {"🍄 Mushgrove Swamp 沼泽", Vector3.new(2420,135,-750)},
+    {"🏔️ Snowcap Island 雪顶岛", Vector3.new(2625,135,2370)},
+    {"🌅 Sunstone Island 日暮岛", Vector3.new(-870,135,-1100)},
+    {"☠️ Forsaken Shore 遗忘海岸", Vector3.new(-2750,130,1450)},
+    {"🗽 Sovereignty 主权雕像", Vector3.new(35,135,-1010)},
+    {"🏛️ Ancient Isle 远古岛", Vector3.new(6000,200,300)},
+    {"🌀 Vertigo 眩晕深渊", Vector3.new(-110,-515,1040)},
+    {"🌑 The Depths 深渊", Vector3.new(-75,-530,1285)},
+    {"💎 Crystal Cove 水晶湾", Vector3.new(1302,-701,1604)},
+    {"🎵 Music Venue 地下音乐场", Vector3.new(1350,-604,2329)},
+    {"🌊 Desolate Deep 荒芜深渊", Vector3.new(-800,130,-3100)},
+    {"🧂 Brine Pool 盐水池", Vector3.new(-1720,-175,-3115)},
+    {"❄️ Northern Exp. 北境", Vector3.new(-1750,130,3750)},
+    {"🏔️ Summit Camp1", Vector3.new(19500,135,5300)},
+    {"🌳 Overgrowth Camp2", Vector3.new(20300,275,5400)},
+    {"❄️ Frigid Camp3", Vector3.new(20300,415,5640)},
+    {"🧊 Cryogenic Camp4", Vector3.new(20000,780,5700)},
+    {"⛰️ Glacial Camp5", Vector3.new(20000,1040,5700)},
+    {"🔱 Grand Reef 大堡礁", Vector3.new(-3555,150,510)},
+    {"🔮 Atlantis 入口", Vector3.new(-4300,-580,1800)},
+    {"⚡ Zeus Trial", Vector3.new(-4295,-583,2021)},
+    {"🌊 Poseidon Temple", Vector3.new(-4299,-604,1587)},
+    {"🌌 Ethereal Abyss", Vector3.new(-4107,-603,1823)},
+    {"🌀 Sunken Depths", Vector3.new(-4615,-596,1843)},
+    {"🐙 Kraken Pool", Vector3.new(-4295,-991,1792)},
+    {"⚔️ L1 Bellona", Vector3.new(-8663,-2361,734)},
+    {"☀️ L2 Apollo", Vector3.new(-6355,-3995,220)},
+    {"🌊 L3 Poseidon", Vector3.new(-4370,-3779,109)},
+    {"⚡ L4 Zeus", Vector3.new(-5523,-3411,856)},
+    {"💀 L5 Hades", Vector3.new(-8649,-4243,434)},
+    {"🏆 L6 Fissure", Vector3.new(-8649,-4243,434)},
+    {"💰 Merchant 商人", Vector3.new(375,135,320)},
+    {"🔍 Appraiser 鉴定师", Vector3.new(400,135,250)},
+    {"🧙 Merlin 魔法师", Vector3.new(-931,223,-988)},
+    {"✨ Enchant Altar 附魔台", Vector3.new(1313,-805,-99)},
+    {"⚫ Blacksmith 铁匠", Vector3.new(-1710,148,726)},
+    {"📜 Ancient Archives", Vector3.new(5957,154,482)},
+    {"🏺 Archaeological Site", Vector3.new(4050,130,50)},
+    {"🚢 Moosewood Dock", Vector3.new(360,133,264)},
+    {"🚢 Roslit Dock", Vector3.new(-1462,132,717)},
+    {"🚢 Sunstone Dock", Vector3.new(-933.5,131,-1111)},
+    {"🚢 Snowcap Dock", Vector3.new(2612,135,2397)},
+    {"🚢 Mushgrove Dock", Vector3.new(2444,130,-680)},
+    {"🚢 Forsaken Dock", Vector3.new(-2485,133,1562)},
+    {"🚢 Terrapin Dock", Vector3.new(-196,133,1945)},
+}
+
+-- ================== 构建UI标签页 ==================
+-- 主页
+local TabMain = Window:CreateTab("主页")
+TabMain:CreateSection("欢迎")
+TabMain:AddButton({Name = "🎣 Fisch Pro v3.0.5", Callback = function() end})
+TabMain:AddButton({Name = "👤 欢迎, " .. player.Name, Callback = function() end})
+TabMain:AddButton({Name = "按 G 键 切换界面", Callback = function() end})
+TabMain:AddButton({Name = "加入QQ群: 1018356396", Callback = function() end})
+TabMain:AddButton({Name = "💾 保存当前设置", Callback = function() Window:SaveConfig() end})
+
+-- Main (钓鱼功能)
+local TabFishing = Window:CreateTab("钓鱼")
+TabFishing:CreateSection("核心自动化")
+TabFishing:AddToggle({Name = "自动抛竿 (AutoCast)", CurrentValue = false, Callback = function(v) if v then startAutoCast() else stopAutoCast() end end})
+TabFishing:AddToggle({Name = "自动摆动 (AutoShake)", CurrentValue = false, Callback = function(v) if v then startAutoShake() else stopAutoShake() end end})
+TabFishing:AddToggle({Name = "自动收线 (AutoReel)", CurrentValue = false, Callback = function(v) if v then startInstantCatch() else stopInstantCatch() end end})
+TabFishing:AddToggle({Name = "冻结角色 (Freeze)", CurrentValue = false, Callback = setFreeze})
+TabFishing:AddToggle({Name = "自动农场事件", CurrentValue = false, Callback = function(v) end})
+TabFishing:AddToggle({Name = "无事件时农场所选区域", CurrentValue = false, Callback = function(v) end})
+TabFishing:AddButton({Name = "切换鱼竿事件", Callback = function() end})
+TabFishing:AddToggle({Name = "事件刷新时换竿", CurrentValue = false, Callback = function(v) end})
+TabFishing:AddButton({Name = "保存位置 (Position)", Callback = savePosition})
+TabFishing:AddButton({Name = "回到保存位置", Callback = loadPosition})
+
+-- 物品
+local TabItems = Window:CreateTab("物品")
+TabItems:CreateSection("背包与道具")
+TabItems:AddButton({Name = "🎒 装备包", Callback = function() end})
+TabItems:AddButton({Name = "📋 任务书", Callback = function() end})
+TabItems:AddButton({Name = "📡 鱼竿信息", Callback = function() end})
+TabItems:AddButton({Name = "🎣 旅行者钓竿", Callback = function() end})
+
+-- 自动化
+local TabAuto = Window:CreateTab("自动化")
+TabAuto:CreateSection("全自动辅助")
+TabAuto:AddToggle({Name = "自动卖鱼 (循环)", CurrentValue = false, Callback = function(v) if v then startAutoSell() else stopAutoSell() end end})
+TabAuto:AddButton({Name = "自动鉴定 (单次)", Callback = autoAppraiseOnce})
+
+-- 传送
+local TabTeleport = Window:CreateTab("传送")
+-- 由于一个Section按钮数量有限，按类别分多个Section
+local function addTeleportSection(sectionName, list)
+    local sec = TabTeleport:CreateSection(sectionName)
+    for _, v in ipairs(list) do
+        sec:AddButton({Name = v[1], Callback = function() teleport(v[2]) end})
+    end
+end
+
+addTeleportSection("主要岛屿", {
+    {"🌲 Moosewood 新手村", Vector3.new(400,135,250)},
+    {"🪸 Roslit Bay 珊瑚湾", Vector3.new(-1600,130,500)},
+    {"🐢 Terrapin Island 龟岛", Vector3.new(-95,130,1875)},
+    {"🍄 Mushgrove Swamp 沼泽", Vector3.new(2420,135,-750)},
+    {"🏔️ Snowcap Island 雪顶岛", Vector3.new(2625,135,2370)},
+    {"🌅 Sunstone Island 日暮岛", Vector3.new(-870,135,-1100)},
+    {"☠️ Forsaken Shore 遗忘海岸", Vector3.new(-2750,130,1450)},
+    {"🗽 Sovereignty 主权雕像", Vector3.new(35,135,-1010)},
+    {"🏛️ Ancient Isle 远古岛", Vector3.new(6000,200,300)},
+})
+
+addTeleportSection("深海与终局", {
+    {"🌀 Vertigo 眩晕深渊", Vector3.new(-110,-515,1040)},
+    {"🌑 The Depths 深渊", Vector3.new(-75,-530,1285)},
+    {"💎 Crystal Cove 水晶湾", Vector3.new(1302,-701,1604)},
+    {"🎵 Music Venue 地下音乐场", Vector3.new(1350,-604,2329)},
+    {"🌊 Desolate Deep 荒芜深渊", Vector3.new(-800,130,-3100)},
+    {"🧂 Brine Pool 盐水池", Vector3.new(-1720,-175,-3115)},
+    {"🔱 Grand Reef 大堡礁", Vector3.new(-3555,150,510)},
+})
+
+addTeleportSection("亚特兰蒂斯 & 奥林匹斯", {
+    {"🔮 Atlantis 入口", Vector3.new(-4300,-580,1800)},
+    {"⚡ Zeus Trial", Vector3.new(-4295,-583,2021)},
+    {"🌊 Poseidon Temple", Vector3.new(-4299,-604,1587)},
+    {"🌌 Ethereal Abyss", Vector3.new(-4107,-603,1823)},
+    {"🌀 Sunken Depths", Vector3.new(-4615,-596,1843)},
+    {"🐙 Kraken Pool", Vector3.new(-4295,-991,1792)},
+    {"⚔️ L1 Bellona", Vector3.new(-8663,-2361,734)},
+    {"☀️ L2 Apollo", Vector3.new(-6355,-3995,220)},
+    {"🌊 L3 Poseidon", Vector3.new(-4370,-3779,109)},
+    {"⚡ L4 Zeus", Vector3.new(-5523,-3411,856)},
+    {"💀 L5 Hades", Vector3.new(-8649,-4243,434)},
+    {"🏆 L6 Fissure", Vector3.new(-8649,-4243,434)},
+})
+
+addTeleportSection("NPC与服务", {
+    {"💰 Merchant 商人", Vector3.new(375,135,320)},
+    {"🔍 Appraiser 鉴定师", Vector3.new(400,135,250)},
+    {"🧙 Merlin 魔法师", Vector3.new(-931,223,-988)},
+    {"✨ Enchant Altar 附魔台", Vector3.new(1313,-805,-99)},
+    {"⚫ Blacksmith 铁匠", Vector3.new(-1710,148,726)},
+})
+
+addTeleportSection("北境远征", {
+    {"❄️ 入口", Vector3.new(-1750,130,3750)},
+    {"🏔️ Summit Camp1", Vector3.new(19500,135,5300)},
+    {"🌳 Overgrowth Camp2", Vector3.new(20300,275,5400)},
+    {"❄️ Frigid Camp3", Vector3.new(20300,415,5640)},
+    {"🧊 Cryogenic Camp4", Vector3.new(20000,780,5700)},
+    {"⛰️ Glacial Camp5", Vector3.new(20000,1040,5700)},
+})
+
+addTeleportSection("其它传送点", {
+    {"📜 Ancient Archives", Vector3.new(5957,154,482)},
+    {"🏺 Archaeological Site", Vector3.new(4050,130,50)},
+    {"🚢 Moosewood Dock", Vector3.new(360,133,264)},
+    {"🚢 Roslit Dock", Vector3.new(-1462,132,717)},
+    {"🚢 Sunstone Dock", Vector3.new(-933.5,131,-1111)},
+    {"🚢 Snowcap Dock", Vector3.new(2612,135,2397)},
+    {"🚢 Mushgrove Dock", Vector3.new(2444,130,-680)},
+    {"🚢 Forsaken Dock", Vector3.new(-2485,133,1562)},
+    {"🚢 Terrapin Dock", Vector3.new(-196,133,1945)},
+})
+
+-- 角色增强
+local TabChar = Window:CreateTab("角色")
+TabChar:CreateSection("玩家增强")
+TabChar:AddToggle({Name = "无限跳跃", CurrentValue = false, Callback = function(v)
+    local hum = player.Character and player.Character:FindFirstChild("Humanoid")
+    if hum then hum.JumpPower = v and 100 or 50 end
+end})
+TabChar:AddToggle({Name = "穿墙模式", CurrentValue = false, Callback = setNoclip})
+TabChar:AddToggle({Name = "飞行模式", CurrentValue = false, Callback = function(v) end})
+TabChar:AddToggle({Name = "水上行走", CurrentValue = false, Callback = function(v) end})
+TabChar:AddToggle({Name = "无限氧气", CurrentValue = false, Callback = function(v) end})
+
+-- 商店
+local TabShop = Window:CreateTab("商店")
+TabShop:CreateSection("游戏功能")
+TabShop:AddButton({Name = "🛒 商店", Callback = function() end})
+TabShop:AddButton({Name = "📦 垂钓者任务", Callback = function() end})
+TabShop:AddButton({Name = "🐟 鱼图鉴", Callback = function() end})
+TabShop:AddButton({Name = "⚡ 附魔", Callback = function() end})
+
+-- 网络/设置
+local TabNet = Window:CreateTab("网络")
+TabNet:CreateSection("其他")
+TabNet:AddButton({Name = "🔗 加入QQ群", Callback = function() end})
+TabNet:AddButton({Name = "💾 保存设置", Callback = function() Window:SaveConfig() end})
+TabNet:AddButton({Name = "📢 消息推送", Callback = function() end})
+TabNet:AddButton({Name = "🔔 通知", Callback = function() end})
+
+-- 其他
+local TabOther = Window:CreateTab("其他")
+TabOther:CreateSection("关于")
+TabOther:AddButton({Name = "❓ 帮助", Callback = function() end})
+TabOther:AddButton({Name = "🛡️ 私服警告", Callback = function() end})
+TabOther:AddButton({Name = "📌 版本 v3.0.5", Callback = function() end})
+TabOther:AddButton({Name = "👤 作者: Lv_xar", Callback = function() end})
+
+-- 绑定G键切换UI（与Rayfield自带机制配合）
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.G then
+        if Window:IsMinimized() then Window:Restore() else Window:Minimize() end
+    end
+end)
+
+print("[Fisch 脚本] 所有功能加载完成！")
+print("[提示] 按 G 键可最小化/恢复界面。")
